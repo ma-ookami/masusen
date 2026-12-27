@@ -88,4 +88,4 @@
 
 ## 関連ファイル
 - [README.md](README.md):公開手順と運用のしかた
-- [../masusen-ideas.md](../masusen-ideas.md):アップデート案
+- [dev/docs/masusen/masusen-ideas.md](../../docs/masusen/masusen-ideas.md):アップデート案
