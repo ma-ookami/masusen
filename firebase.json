@@ -16,7 +16,9 @@
       "images",
       "images/**",
       "tools",
-      "tools/**"
+      "tools/**",
+      "docs",
+      "docs/**"
     ],
     "cleanUrls": true,
     "headers": [
