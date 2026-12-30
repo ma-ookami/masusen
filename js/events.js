@@ -145,7 +145,12 @@ async function setPin(pin){
     [`${base}tries/${mid}`, null],
   ]));
   S.members = { ...S.members, [mid]: next };
-  if (hash && mid !== S.uid) await enterPin(gid, mid, pin);
+  if (hash && mid !== S.uid){
+    const ng = await enterPin(gid, mid, pin);
+    if (ng) return;            // the reads get refused and the join page asks for the new passcode
+    // reads refused in between must not leave this browser on the join page
+    if (S.gid === gid){ S.linkVerified = true; S.linkStale = null; S.deniedFor = null; claimSel = null; }
+  }
 }
 // Enter as <mid> with a passcode: first the try is saved (the rules count them: 10, then a day's wait), then the link.
 // Returns "" when it worked, or what to tell the person.

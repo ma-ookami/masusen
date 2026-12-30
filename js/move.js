@@ -13,7 +13,7 @@ const isOldHome = () => OLD_HOSTS.includes(location.hostname);
 async function moveToNewHome(){
   $("updating").querySelector("p").textContent = "新しいURLに引っ越しています…";
   $("updating").hidden = false;
-  const token = newId("m") + newId("");
+  const token = newId("m") + newId("") + newId("");   // 25 characters; the rules want 20 or more
   const moved = [];
   // a fresh ticket every time (cheap, and still works if an earlier move didn't finish); each is used once and deleted
   for (const g of S.myGroups.slice(0, 30)){

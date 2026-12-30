@@ -1,4 +1,8 @@
-# ますせん 公開手順(GitHub Pages + Firebase)
+# ますせん 公開手順(Firebase Hosting + Firestore)
+
+> **いまの公開先は https://masusen.rokunanabox.com/ (Firebase Hosting)です。** コミットすると自動で公開されます(`tools/deploy.js`)。
+> 予備は https://masusen-30328.web.app/ 。以前の https://ma-ookami.github.io/masusen/ (GitHub Pages)を開くと、新しいURLへ自動で移ります。
+> 下の手順5・6は、GitHub Pages で最初に公開したときの記録です。
 
 友達がリンクを開いて名前を入れるだけで使えるように、ますせんを公開する手順です。
 所要時間は20〜30分くらいです。費用はかかりません(どちらも無料枠で使えます)。
@@ -23,6 +27,7 @@
 | `firebase-config.js` | Firebase の設定(手順4で貼り付ける)と App Check のキー |
 | `firestore.rules` | データを守るルール(手順3で貼り付ける) |
 | `manifest.webmanifest` | ホーム画面に追加したときのアプリ名・色の設定 |
+| `ogp.png` | LINE や Discord にリンクを貼ったときの画像 |
 | `icon-192.png` / `icon-512.png` / `apple-touch-icon.png` | ホーム画面のアイコン |
 | `README.md` | この手順書 |
 | `OVERVIEW.md` | アプリの概要 |
@@ -99,7 +104,7 @@ window.FIREBASE_CONFIG = {
 ## 7. 動作確認
 
 1. 公開URLを開き、グループを作る
-2. 共有ボタン(📋)から招待リンクをコピーする
+2. 共有ボタン(🔗)から招待リンクをコピーする
 3. スマホや、パソコンのシークレットウィンドウでそのリンクを開き、別の名前で参加する
 4. 片方で「ます」を押すと、もう片方にすぐ反映されれば完成です
 
@@ -124,7 +129,7 @@ reCAPTCHA Enterprise(Google Cloud Fraud Defense)を使います。Google Cloud �
    - https://console.cloud.google.com/security/recaptcha?project=masusen-30328 を開く
    - 「API を有効にする」が出たら押す
    - 「キーを作成」→ 表示名:`masusen`、アプリケーションの種類:**ウェブ**
-   - ドメインに `(ユーザー名).github.io` と `localhost` を追加して作成
+   - ドメインに `masusen.rokunanabox.com`・`masusen-30328.web.app`・`(ユーザー名).github.io`・`localhost` を追加して作成
    - 作成されたキーの **ID(サイトキー、`6L…` で始まる文字列)** を控える
 2. **Firebase で App Check をオンにする**
    - Firebase コンソールの「App Check」→「アプリ」タブ → ウェブアプリ `masusen`
@@ -138,7 +143,7 @@ reCAPTCHA Enterprise(Google Cloud Fraud Defense)を使います。Google Cloud �
    - App Check の「API」タブ →「Cloud Firestore」で、「確認済みのリクエスト」が増えていることを確認する
    - 確認できたら「適用」を押す(「Authentication」も同じように適用できます)
    - **アップロード前に適用すると、アプリが動かなくなります。** 必ず3の後に行ってください
-   - 適用後、古い画面を開きっぱなしの人は、アプリの「↻ 更新」を押してもらってください
+   - 適用後、古い画面を開きっぱなしの人は、⚙ 設定の右上にある更新ボタンを押してもらってください
 
 ## ホーム画面に追加する(アプリのように使う)
 
@@ -168,7 +173,7 @@ GitHub には次のファイルもアップロードしておいてください(
 1. 手元で確認する:`masusen` フォルダで `npx http-server -p 8080 -c-1` を動かし、http://localhost:8080 を開く
    (App Check を「適用」したあとは、Firebase の App Check に localhost 用の「デバッグトークン」の登録が必要です)
 2. VS Code の「ソース管理」でメッセージを書いて「コミット」→「変更の同期」
-3. 1〜2分で公開サイトに反映されます
+3. コミットすると、裏で Firebase Hosting に公開されます(結果は `.firebase/last-deploy.log`)
 4. `firestore.rules` を変えたときは、Firebase の「Firestore Database」→「ルール」に貼り直して「公開」も必要です
 
 ## 知っておくこと
