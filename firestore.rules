@@ -106,7 +106,8 @@ service cloud.firestore {
 
     // ---------- shapes ----------
     function validGroup(d) {
-      return d.keys().hasOnly(['name', 'rule', 'quorum', 'minus', 'ratio', 'minOpen', 'createdBy', 'createdAt', 'showPlan', 'restDays', 'fq', 'ftotal', 'countTabun', 'pinNote'])
+      return d.keys().hasOnly(['name', 'rule', 'quorum', 'minus', 'ratio', 'minOpen', 'createdBy', 'createdAt', 'showPlan', 'restDays', 'fq', 'ftotal', 'countTabun', 'pinNote', 'closed'])
+        && d.get('closed', false) is bool
         && isText(d.name, 1, 24)
         && d.get('rule', 'count') in ['count', 'minus', 'ratio', 'open', 'frame']
         && intIn(d.get('quorum', 4), 1, 20)
@@ -172,13 +173,16 @@ service cloud.firestore {
         && getAfter(userPath()).data.get('owned', []).size() <= 3;
       allow update: if isMember(gid) && validGroup(request.resource.data)
         && request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
-        && request.resource.data.get('createdAt', 0) == resource.data.get('createdAt', 0);
+        && request.resource.data.get('createdAt', 0) == resource.data.get('createdAt', 0)
+        // only the creator can close or reopen joining
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['closed']) || isCreator(gid));
       allow delete: if isCreatorUid(gid, resource.data.get('createdBy', ''));
 
       match /members/{mid} {
         allow read: if signedIn();
         allow create: if signedIn() && request.auth.uid == mid
           && existsAfter(groupPath(gid))
+          && getAfter(groupPath(gid)).data.get('closed', false) == false
           && validMember(request.resource.data)
           && 'seat' in request.resource.data   // check first: a missing seat would make the next line an error
           && getAfter(seatPath(gid, string(request.resource.data.seat))).data.mid == mid;

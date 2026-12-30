@@ -82,10 +82,10 @@ function renderJoin(){
   $("claimPinRow").hidden = !(claimSel && S.members[claimSel].hasPin);
   $("claimBtn").hidden = !claimSel;
   if (claimSel) $("claimBtn").textContent = `${S.members[claimSel].name}として入る`;
-  $("jLabel").textContent = groupFull() ? `満員のため、新しく参加できません(${MAX_MEMBERS}人まで)` : n ? "はじめての人は名前を入れて参加" : "あなたの名前(みんなに表示されます)";
+  $("jLabel").textContent = joinBlocked() ? joinBlocked() : n ? "はじめての人は名前を入れて参加" : "あなたの名前(みんなに表示されます)";
   $("joinCount").textContent = (n ? `${n}人が参加中・` : "") + ruleText(S.group, n);
   if (document.activeElement !== $("jName") && !$("jName").value) $("jName").value = ls.get("name", "");
-  $("jSubmit").disabled = S.canWrite === false;
+  $("jSubmit").disabled = S.canWrite === false || !!joinBlocked();
 }
 
 function renderMain(){
@@ -340,6 +340,7 @@ function renderSheets(){
         : "メンバーを外す・グループを削除する操作は、グループを作った端末からだけできます。作った端末で合言葉を設定すると、別の端末でも合言葉で管理できるようになります。";
       $("creatorVerifyForm").hidden = !hasPin;
     }
+    if (!$("closeToggle").disabled) $("closeToggle").checked = !!S.group.closed;
     if (creator) renderMemManage();
     renderFrameMembers();
   }

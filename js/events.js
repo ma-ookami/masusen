@@ -39,7 +39,7 @@ $("setBtn").addEventListener("click", () => {
   charDraft = null; renderCharMaker(); setCharOpen(false);
   $("noteInput").value = S.group.pinNote || "";
  gPicker.set(S.group); $("countTabun").checked = !!S.group.countTabun; restDraft = [...(S.group.restDays || [])]; renderRestPick(); updateRuleSave(); wkDraft = null; wkSel = parseDay(S.day).getUTCDay(); delete $("rName").dataset.dirty; delete $("gNameInput").dataset.dirty; openSheet("shSet"); });
-$("shareBtn").addEventListener("click", () => copy(linkFor(S.gid), "招待リンクをコピーしました。LINEやDiscordに貼ってね"));
+$("shareBtn").addEventListener("click", () => copy(linkFor(S.gid), S.group && S.group.closed ? "招待リンクをコピーしました(いまは新しい参加を締め切っています)" : "招待リンクをコピーしました。LINEやDiscordに貼ってね"));
 $("anonBtn").addEventListener("click", () => {
   S.anon = !S.anon;
   $("anonBtn").classList.toggle("on", S.anon); $("anonBtn").setAttribute("aria-pressed", String(S.anon));
@@ -110,12 +110,15 @@ async function saveMember(patch){
 // Joining takes one of the group's 30 seats; the rules refuse a seat somebody else holds.
 const MAX_MEMBERS = 30;
 const groupFull = () => Object.keys(S.members).length >= MAX_MEMBERS;
+// why nobody new can join right now ("" = they can)
+const joinBlocked = () => S.group && S.group.closed ? "このグループは、新しい参加を締め切っています"
+  : groupFull() ? `このグループは満員です(${MAX_MEMBERS}人まで)` : "";
 async function joinGroup(name){
   const gid = S.gid;
   for (let left = 5; ; left--){
     const used = new Set(Object.values(S.members).map(m => m.seat));
     const free = Array.from({ length:MAX_MEMBERS }, (_, i) => i).filter(i => !used.has(i));
-    if (groupFull() || !free.length) return false;
+    if (joinBlocked() || !free.length) return false;
     const seat = free[Math.floor(Math.random() * free.length)];   // random, so people joining at once rarely pick the same
     const me = { name, joinedAt:Date.now(), color:null, hasPin:false, seat };
     try {
@@ -238,11 +241,11 @@ $("joinForm").addEventListener("submit", async e => {
   const name = $("jName").value.trim(); if (!name) return;
   $("jSubmit").disabled = true;
   try {
-    if (!await joinGroup(name)) return toast(`このグループは満員です(${MAX_MEMBERS}人まで)`, true);
+    if (!await joinGroup(name)) return toast(joinBlocked() || "いまは参加できません。少し待ってから、もう一度押してください", true);
     $("jName").value = ""; render();
   }
   catch (err){ onWriteError(err); }
-  finally { $("jSubmit").disabled = S.canWrite === false; }
+  finally { $("jSubmit").disabled = S.canWrite === false || !!joinBlocked(); }
 });
 $("rName").addEventListener("input", () => { $("rName").dataset.dirty = "1"; });
 $("renameForm").addEventListener("submit", async e => {
@@ -449,6 +452,16 @@ async function deleteGroup(gid){
   await S.db.deleteMany(rest);
   await S.db.deleteMany([...keep, "groups/" + gid]);
 }
+$("closeToggle").addEventListener("change", async e => {
+  const closed = e.target.checked, gid = S.gid;
+  $("closeToggle").disabled = true;
+  try {
+    await withRetry(() => S.db.doc("groups/" + gid).update({ closed }));
+    if (S.gid === gid && S.group) S.group = { ...S.group, closed };
+    toast(closed ? "新しい参加を締め切りました" : "新しい参加を受け付けます");
+  } catch (err){ onWriteError(err); }
+  finally { $("closeToggle").disabled = false; render(); }
+});
 $("planToggle").addEventListener("change", async e => {
   const on = e.target.checked;
   S.group = { ...S.group, showPlan:on }; render();
