@@ -31,6 +31,9 @@ service cloud.firestore {
         || (l.get('verified', false) == true
             && l.get('vt', timestamp.value(0)) >= get(pinPath(gid, l.mid)).data.get('at', timestamp.value(0)));
     }
+    // seats/0 to seats/29: joining takes one, so a group can't grow past 30.
+    // The seat of someone who left can be taken again.
+    function seatPath(gid, n) { return /databases/$(database)/documents/groups/$(gid)/seats/$(n); }
     function movePath(gid, t) { return /databases/$(database)/documents/groups/$(gid)/moves/$(t); }
     // a move ticket (left by the same member's browser at the old URL, less than a day ago) for this member
     function moveOk(gid, d) {
@@ -119,7 +122,8 @@ service cloud.firestore {
         && (!('pinNote' in d) || isText(d.pinNote, 0, 40));
     }
     function validMember(d) {
-      return d.keys().hasOnly(['name', 'joinedAt', 'color', 'hasPin', 'shape', 'weekly', 'char'])
+      return d.keys().hasOnly(['name', 'joinedAt', 'color', 'hasPin', 'shape', 'weekly', 'char', 'seat'])
+        && (!('seat' in d) || intIn(d.seat, 0, 29))
         && isText(d.name, 1, 16)
         && d.joinedAt is int
         && (!('color' in d) || intIn(d.color, 0, 15))
@@ -175,9 +179,24 @@ service cloud.firestore {
         allow read: if signedIn();
         allow create: if signedIn() && request.auth.uid == mid
           && existsAfter(groupPath(gid))
-          && validMember(request.resource.data);
-        allow update: if actsAs(gid, mid) && validMember(request.resource.data);
+          && validMember(request.resource.data)
+          && 'seat' in request.resource.data   // check first: a missing seat would make the next line an error
+          && getAfter(seatPath(gid, string(request.resource.data.seat))).data.mid == mid;
+        // (people who joined before there were seats have none)
+        allow update: if actsAs(gid, mid) && validMember(request.resource.data)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['seat']);
         allow delete: if actsAs(gid, mid) || isCreator(gid);
+      }
+
+      // taken together with joining, and only when free (or its member is gone)
+      match /seats/{n} {
+        allow read: if false;
+        allow create, update: if signedIn()
+          && request.resource.data.keys().hasOnly(['mid'])
+          && request.resource.data.mid == request.auth.uid
+          && string(getAfter(memberPath(gid, request.auth.uid)).data.seat) == n
+          && (resource == null || resource.data.mid == request.auth.uid || !exists(memberPath(gid, resource.data.mid)));
+        allow delete: if isCreator(gid);
       }
 
       // passcode hashes: never readable by anyone, only checked by these rules

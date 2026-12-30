@@ -78,7 +78,8 @@ $("createForm").addEventListener("submit", async e => {
     const now = Date.now(), hash = await pinHash(gid, S.uid, pin);
     await withRetry(() => S.db.setMany([
       ["groups/" + gid, { name, ...cPicker.get(), createdBy:S.uid, createdAt:now }],
-      [`groups/${gid}/members/${S.uid}`, { name:me, joinedAt:now, hasPin:true }],
+      [`groups/${gid}/members/${S.uid}`, { name:me, joinedAt:now, hasPin:true, seat:0 }],
+      [`groups/${gid}/seats/0`, { mid:S.uid }],
       [`groups/${gid}/pins/${S.uid}`, { hash, at:S.db.stamp() }],
       [`users/${S.uid}`, { groups:[{ id:gid, name }, ...S.myGroups].slice(0, 30), owned:[...S.owned, gid] }],
     ]));
@@ -92,6 +93,7 @@ $("createForm").addEventListener("submit", async e => {
 
 function memberBody(m){
   const b = { name:m.name, joinedAt:m.joinedAt };
+  if (m.seat != null) b.seat = m.seat;
   if (m.color != null) b.color = m.color;
   if (m.hasPin) b.hasPin = true;
   if (m.shape && m.shape !== "circle") b.shape = m.shape;
@@ -104,6 +106,29 @@ async function saveMember(patch){
   const next = { ...(prev || { joinedAt:Date.now(), color:null, hasPin:false }), ...patch };
   await withRetry(() => S.db.doc(`groups/${S.gid}/members/${mid}`).set(memberBody(next)));
   S.members = { ...S.members, [mid]: next };
+}
+// Joining takes one of the group's 30 seats; the rules refuse a seat somebody else holds.
+const MAX_MEMBERS = 30;
+const groupFull = () => Object.keys(S.members).length >= MAX_MEMBERS;
+async function joinGroup(name){
+  const gid = S.gid;
+  for (let left = 5; ; left--){
+    const used = new Set(Object.values(S.members).map(m => m.seat));
+    const free = Array.from({ length:MAX_MEMBERS }, (_, i) => i).filter(i => !used.has(i));
+    if (groupFull() || !free.length) return false;
+    const seat = free[Math.floor(Math.random() * free.length)];   // random, so people joining at once rarely pick the same
+    const me = { name, joinedAt:Date.now(), color:null, hasPin:false, seat };
+    try {
+      await withRetry(() => S.db.setMany([[`groups/${gid}/members/${S.uid}`, memberBody(me)], [`groups/${gid}/seats/${seat}`, { mid:S.uid }]]));
+    } catch (err){
+      if (!(err && err.code === "invalid_argument") || left <= 1) throw err;
+      await new Promise(r => setTimeout(r, 300));                  // somebody was faster: look again
+      continue;
+    }
+    if (S.gid === gid) S.members = { ...S.members, [S.uid]: me };
+    ls.set("name", name);
+    return true;
+  }
 }
 async function saveName(name){
   await saveMember({ name });
@@ -212,7 +237,10 @@ $("joinForm").addEventListener("submit", async e => {
   e.preventDefault();
   const name = $("jName").value.trim(); if (!name) return;
   $("jSubmit").disabled = true;
-  try { await saveName(name); $("jName").value = ""; render(); }
+  try {
+    if (!await joinGroup(name)) return toast(`このグループは満員です(${MAX_MEMBERS}人まで)`, true);
+    $("jName").value = ""; render();
+  }
   catch (err){ onWriteError(err); }
   finally { $("jSubmit").disabled = S.canWrite === false; }
 });
@@ -416,6 +444,7 @@ async function deleteGroup(gid){
   // before each write, so they go in the final batch together with the group itself
   const creator = S.group && S.group.createdBy;
   const keep = [`groups/${gid}/links/${S.uid}`, creator ? `groups/${gid}/pins/${creator}` : null].filter(Boolean);
+  for (let i = 0; i < MAX_MEMBERS; i++) paths.push(`groups/${gid}/seats/${i}`);
   const rest = paths.filter(x => !keep.includes(x));
   await S.db.deleteMany(rest);
   await S.db.deleteMany([...keep, "groups/" + gid]);

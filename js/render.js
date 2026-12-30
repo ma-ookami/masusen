@@ -82,7 +82,7 @@ function renderJoin(){
   $("claimPinRow").hidden = !(claimSel && S.members[claimSel].hasPin);
   $("claimBtn").hidden = !claimSel;
   if (claimSel) $("claimBtn").textContent = `${S.members[claimSel].name}として入る`;
-  $("jLabel").textContent = n ? "はじめての人は名前を入れて参加" : "あなたの名前(みんなに表示されます)";
+  $("jLabel").textContent = groupFull() ? `満員のため、新しく参加できません(${MAX_MEMBERS}人まで)` : n ? "はじめての人は名前を入れて参加" : "あなたの名前(みんなに表示されます)";
   $("joinCount").textContent = (n ? `${n}人が参加中・` : "") + ruleText(S.group, n);
   if (document.activeElement !== $("jName") && !$("jName").value) $("jName").value = ls.get("name", "");
   $("jSubmit").disabled = S.canWrite === false;

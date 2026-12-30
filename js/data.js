@@ -42,7 +42,7 @@ function openGroup(gid, quiet){
     snap.docs.forEach(doc => { const d = doc.data();
       // my own join, not confirmed yet: reading the answers now would be refused, so wait (joinForm shows the group once it's saved)
       if (doc.id === S.uid && !S.me && doc.metadata.hasPendingWrites) return;
-      if (d && str(d.name,16)) m[doc.id] = { name:str(d.name,16), joinedAt:num(d.joinedAt)||0, color:clamp(d.color, 0, 15, null), hasPin:d.hasPin === true, weekly:cleanWeekly(d.weekly), char:d.char && typeof d.char === "object" ? cleanChar(d.char) : null, shape:Object.hasOwn(SHAPES, d.shape || "") ? d.shape : "circle" }; });
+      if (d && str(d.name,16)) m[doc.id] = { name:str(d.name,16), joinedAt:num(d.joinedAt)||0, seat:num(d.seat), color:clamp(d.color, 0, 15, null), hasPin:d.hasPin === true, weekly:cleanWeekly(d.weekly), char:d.char && typeof d.char === "object" ? cleanChar(d.char) : null, shape:Object.hasOwn(SHAPES, d.shape || "") ? d.shape : "circle" }; });
     S.members = m;
     if (!snap.metadata.fromCache || m[S.uid] || (S.linkMid && m[S.linkMid])) S.membersLoaded = true; else settle("membersLoaded");
     render();
