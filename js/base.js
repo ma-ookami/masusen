@@ -156,12 +156,14 @@ function writeDoc(ref, data){
 }
 async function drain(w){
   w.busy = true;
+  let ok = true;                 // did the last write go through
   while (w.next){
     const {ref, data} = w.next; w.next = null;
-    try { await withRetry(() => data === null ? ref.delete() : ref.set(data)); }
-    catch (e){ onWriteError(e); }
+    try { await withRetry(() => data === null ? ref.delete() : ref.set(data)); ok = true; }
+    catch (e){ ok = false; onWriteError(e); }
   }
   w.busy = false;
+  return ok;
 }
 async function withRetry(fn){
   try { return await fn(); }

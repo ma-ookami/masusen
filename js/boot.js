@@ -33,10 +33,13 @@ function makeDb(fsdb){
   };
   const setMany = async entries => {
     const batch = fsdb.batch();
-    entries.forEach(([p, d]) => batch.set(fsdb.doc(p), d));
+    entries.forEach(([p, d]) => d === null ? batch.delete(fsdb.doc(p)) : batch.set(fsdb.doc(p), d));
     await rethrow(batch.commit());
   };
-  return { doc: p => docRef(fsdb.doc(p)), collection: p => colRef(fsdb.collection(p)), deleteMany, setMany };
+  const FV = firebase.firestore.FieldValue, stamp = () => FV.serverTimestamp();
+  // one more passcode try, counted on the server
+  const addTry = (p, d) => rethrow(fsdb.doc(p).set({ ...d, n:FV.increment(1), at:stamp() }, { merge:true }));
+  return { doc: p => docRef(fsdb.doc(p)), collection: p => colRef(fsdb.collection(p)), deleteMany, setMany, stamp, addTry };
 }
 
 // ---------- new-version check (GitHub Pages) ----------

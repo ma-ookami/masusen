@@ -23,6 +23,14 @@ service cloud.firestore {
     function pinPath(gid, mid) { return /databases/$(database)/documents/groups/$(gid)/pins/$(mid); }
     function linkPath(gid) { return /databases/$(database)/documents/groups/$(gid)/links/$(request.auth.uid); }
     function hasLink(gid) { return exists(linkPath(gid)); }
+    function triesPath(gid, mid) { return /databases/$(database)/documents/groups/$(gid)/tries/$(mid); }
+    // the link counts only while its member has no passcode, or if the passcode was entered
+    // after it was last set (setting a passcode signs out every other browser)
+    function linkGood(gid, l) {
+      return !exists(pinPath(gid, l.mid))
+        || (l.get('verified', false) == true
+            && l.get('vt', timestamp.value(0)) >= get(pinPath(gid, l.mid)).data.get('at', timestamp.value(0)));
+    }
     function movePath(gid, t) { return /databases/$(database)/documents/groups/$(gid)/moves/$(t); }
     // a move ticket (left by the same member's browser at the old URL, less than a day ago) for this member
     function moveOk(gid, d) {
@@ -34,10 +42,11 @@ service cloud.firestore {
     function moveVerified(gid, d) { return moveOk(gid, d) && get(movePath(gid, d.get('move', ''))).data.verified == true; }
     // this browser acts as member <mid>: it joined as that member, or linked itself to it
     function actsAs(gid, mid) {
-      return signedIn() && (mid == request.auth.uid || (hasLink(gid) && get(linkPath(gid)).data.mid == mid));
+      return signedIn() && (mid == request.auth.uid || (hasLink(gid) && get(linkPath(gid)).data.mid == mid && linkGood(gid, get(linkPath(gid)).data)));
     }
     function isMember(gid) {
-      return signedIn() && (exists(memberPath(gid, request.auth.uid)) || hasLink(gid));
+      return signedIn() && (exists(memberPath(gid, request.auth.uid))
+        || (hasLink(gid) && exists(memberPath(gid, get(linkPath(gid)).data.mid)) && linkGood(gid, get(linkPath(gid)).data)));
     }
     // the creator: the browser that created the group, or a browser that re-entered as the creator
     // with the creator's passcode (only while that passcode is still set)
@@ -46,6 +55,7 @@ service cloud.firestore {
         && (c == request.auth.uid
             || (hasLink(gid) && get(linkPath(gid)).data.mid == c
                 && get(linkPath(gid)).data.get('verified', false) == true
+                && linkGood(gid, get(linkPath(gid)).data)
                 && exists(pinPath(gid, c))));
     }
     function isCreator(gid) { return isCreatorUid(gid, get(groupPath(gid)).data.get('createdBy', '')); }
@@ -53,20 +63,23 @@ service cloud.firestore {
     function intIn(v, lo, hi) { return v is int && v >= lo && v <= hi; }
     function optIntIn(v, lo, hi) { return v == null || intIn(v, lo, hi); }
     function isDay(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
-    // a passcode was sent and it matches (the member must have one set)
-    function pinGiven(gid, mid, d) {
-      return exists(pinPath(gid, mid))
-        && d.get('pin', '') is string && d.get('pin', '').matches('^[0-9]{4}$')
-        && hashing.sha256((gid + ':' + mid + ':' + d.get('pin', '')).toUtf8()).toHexString().lower()
+    // a day the app can write to: around today (rejects made-up dates such as 9999-99-99)
+    function isNearDay(v) {
+      return isDay(v) && v.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && timestamp.date(int(v.split('-')[0]), int(v.split('-')[1]), int(v.split('-')[2])) > request.time - duration.value(3, 'd')
+        && timestamp.date(int(v.split('-')[0]), int(v.split('-')[1]), int(v.split('-')[2])) < request.time + duration.value(10, 'd');
+    }
+    // this browser's last saved try (tries/<mid>) is the right passcode: sha256("<gid>:<mid>:<pin>") matches
+    function pinGiven(gid, mid) {
+      return exists(pinPath(gid, mid)) && exists(triesPath(gid, mid))
+        && get(triesPath(gid, mid)).data.by == request.auth.uid
+        && hashing.sha256((gid + ':' + mid + ':' + get(triesPath(gid, mid)).data.pin).toUtf8()).toHexString().lower()
            == get(pinPath(gid, mid)).data.hash;
     }
-    // claiming a member with a passcode: sha256("<gid>:<mid>:<pin>") must match the stored hash
-    function pinOk(gid, mid, d) {
-      return !exists(pinPath(gid, mid))
-        || (d.get('pin', '') is string && d.get('pin', '').matches('^[0-9]{4}$')
-            && hashing.sha256((gid + ':' + mid + ':' + d.get('pin', '')).toUtf8()).toHexString().lower()
-               == get(pinPath(gid, mid)).data.hash);
-    }
+    function pinOk(gid, mid) { return !exists(pinPath(gid, mid)) || pinGiven(gid, mid); }
+    // "owned" can only lose groups that are really gone, so the limit of 3 can't be reset
+    function goneAt(l, i) { return l.size() <= i || !existsAfter(groupPath(l[i])); }
+    function allGone(l) { return goneAt(l, 0) && goneAt(l, 1) && goneAt(l, 2); }
 
     // every tag the app offers (ます/たぶんます の条件 と せん の理由)
     function knownTags() {
@@ -171,9 +184,25 @@ service cloud.firestore {
       match /pins/{mid} {
         allow read: if false;
         allow create, update: if actsAs(gid, mid)
-          && request.resource.data.keys().hasOnly(['hash'])
+          && request.resource.data.keys().hasOnly(['hash', 'at'])
           && request.resource.data.hash is string
-          && request.resource.data.hash.matches('^[0-9a-f]{64}$');
+          && request.resource.data.hash.matches('^[0-9a-f]{64}$')
+          && request.resource.data.at == request.time;
+        allow delete: if actsAs(gid, mid) || isCreator(gid);
+      }
+
+      // passcode tries: each guess has to be saved here before it can be used, so guesses are counted.
+      // 10 per member, then a day's wait after the last one. Never readable.
+      match /tries/{mid} {
+        allow read: if false;
+        allow create, update: if signedIn() && exists(pinPath(gid, mid))
+          && request.resource.data.keys().hasOnly(['pin', 'by', 'n', 'at'])
+          && request.resource.data.pin is string && request.resource.data.pin.matches('^[0-9]{4}$')
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.at == request.time
+          && ((resource == null && request.resource.data.n == 1)
+              || (resource != null && request.resource.data.n == resource.data.n + 1 && request.resource.data.n <= 10)
+              || (resource != null && request.resource.data.n == 1 && resource.data.at < request.time - duration.value(1, 'd')));
         allow delete: if actsAs(gid, mid) || isCreator(gid);
       }
 
@@ -181,35 +210,40 @@ service cloud.firestore {
         allow get: if signedIn() && lid == request.auth.uid;
         allow list: if isCreator(gid);
         // linking (or switching) to a member needs that member's passcode, if they set one
-        // "verified" can only be set by sending the right passcode (or kept for the same member)
+        // "verified" can only be set by the right passcode (or kept for the same member)
         // ...or a move ticket from the old URL, which counts like the passcode
-        allow create: if signedIn() && lid == request.auth.uid
-          && request.resource.data.keys().hasOnly(['mid', 'at', 'pin', 'verified', 'move'])
-          && isText(request.resource.data.mid, 1, 128)
-          && request.resource.data.at is int
-          && exists(memberPath(gid, request.resource.data.mid))
-          && (pinOk(gid, request.resource.data.mid, request.resource.data) || moveOk(gid, request.resource.data))
+        // "vt" is when the passcode was entered
+        function linkShape(d) {
+          return signedIn() && lid == request.auth.uid
+            && d.keys().hasOnly(['mid', 'at', 'verified', 'move', 'vt'])
+            && isText(d.mid, 1, 128)
+            && d.at is int
+            && exists(memberPath(gid, d.mid));
+        }
+        allow create: if linkShape(request.resource.data)
+          && (pinOk(gid, request.resource.data.mid) || moveOk(gid, request.resource.data))
           && (request.resource.data.get('verified', false) == false
-              || pinGiven(gid, request.resource.data.mid, request.resource.data)
-              || moveVerified(gid, request.resource.data));
-        allow update: if signedIn() && lid == request.auth.uid
-          && request.resource.data.keys().hasOnly(['mid', 'at', 'pin', 'verified', 'move'])
-          && isText(request.resource.data.mid, 1, 128)
-          && request.resource.data.at is int
-          && exists(memberPath(gid, request.resource.data.mid))
-          && (request.resource.data.mid == resource.data.mid || pinOk(gid, request.resource.data.mid, request.resource.data)
+              || pinGiven(gid, request.resource.data.mid)
+              || moveVerified(gid, request.resource.data))
+          && (!('vt' in request.resource.data)
+              || (request.resource.data.vt == request.time && pinGiven(gid, request.resource.data.mid)));
+        allow update: if linkShape(request.resource.data)
+          && (request.resource.data.mid == resource.data.mid || pinOk(gid, request.resource.data.mid)
               || moveOk(gid, request.resource.data))
           && (request.resource.data.get('verified', false) == false
-              || pinGiven(gid, request.resource.data.mid, request.resource.data)
+              || pinGiven(gid, request.resource.data.mid)
               || moveVerified(gid, request.resource.data)
-              || (resource.data.get('verified', false) == true && resource.data.mid == request.resource.data.mid));
+              || (resource.data.get('verified', false) == true && resource.data.mid == request.resource.data.mid))
+          && (!('vt' in request.resource.data)
+              || (request.resource.data.vt == request.time && pinGiven(gid, request.resource.data.mid))
+              || (resource.data.mid == request.resource.data.mid && request.resource.data.vt == resource.data.get('vt', null)));
         allow delete: if (signedIn() && lid == request.auth.uid) || isCreator(gid);
       }
 
       match /answers/{aid} {
         allow read: if isMember(gid);
         allow create, update: if isMember(gid)
-          && validAnswer(request.resource.data)
+          && validAnswer(request.resource.data) && isNearDay(request.resource.data.day)
           && actsAs(gid, request.resource.data.uid)
           && aid == request.resource.data.day + '_' + request.resource.data.uid;
         allow delete: if actsAs(gid, resource.data.uid) || isCreator(gid);
@@ -223,7 +257,7 @@ service cloud.firestore {
           && ('need' in request.resource.data || 'rest' in request.resource.data)
           && (!('need' in request.resource.data) || intIn(request.resource.data.need, 1, 20))
           && (!('rest' in request.resource.data) || request.resource.data.rest is bool)
-          && request.resource.data.day == day && isDay(day)
+          && request.resource.data.day == day && isNearDay(day)
           && (!('by' in request.resource.data) || actsAs(gid, request.resource.data.by))
           && request.resource.data.at is int;
         allow delete: if isMember(gid) || isCreator(gid);
@@ -256,6 +290,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['mid', 'at', 'verified'])
           && isText(request.resource.data.mid, 1, 128)
           && request.resource.data.at is int
+          && request.resource.data.at < request.time.toMillis() + 600000
           && request.resource.data.verified is bool
           && actsAs(gid, request.resource.data.mid)
           && (request.resource.data.verified == false || request.resource.data.mid == request.auth.uid
@@ -268,7 +303,7 @@ service cloud.firestore {
         allow create, update: if isMember(gid)
           && request.resource.data.keys().hasOnly(['text', 'day', 'by', 'at'])
           && isText(request.resource.data.text, 1, 30)
-          && request.resource.data.day == day && isDay(day)
+          && request.resource.data.day == day && isNearDay(day)
           && actsAs(gid, request.resource.data.by)
           && request.resource.data.at is int;
         allow delete: if isMember(gid) || isCreator(gid);
@@ -282,7 +317,8 @@ service cloud.firestore {
         && request.resource.data.groups is list
         && request.resource.data.groups.size() <= 30
         && request.resource.data.get('owned', []) is list
-        && request.resource.data.get('owned', []).size() <= 3;
+        && request.resource.data.get('owned', []).size() <= 3
+        && (resource == null || allGone(resource.data.get('owned', []).removeAll(request.resource.data.get('owned', []))));
     }
   }
 }

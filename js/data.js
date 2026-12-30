@@ -12,12 +12,12 @@ function openGroup(gid, quiet){
   if (gid && !quiet){ ls.set("last", gid); bumpGroup(gid); }
   stopSubs();
   if (quiet){
-    S.deniedFor = null;
+    S.deniedFor = null; S.linkStale = null;
     S.day = gameDay(); S.month = S.day.slice(0, 7);
     if (S.sel < S.day) S.sel = S.day;
   } else {
   closeSheets();
-  Object.assign(S, { gid, deniedFor:null, me:null, linkMid:null, linkVerified:false, linkLoaded:false, group:null, groupLoaded:false, members:{}, membersLoaded:false, answers:{}, overrides:{}, plans:{}, frames:{}, monthCache:{}, prevFest:"", ansReady:false, festState:{} });
+  Object.assign(S, { gid, deniedFor:null, linkStale:null, me:null, linkMid:null, linkVerified:false, linkLoaded:false, group:null, groupLoaded:false, members:{}, membersLoaded:false, answers:{}, overrides:{}, plans:{}, frames:{}, monthCache:{}, prevFest:"", ansReady:false, festState:{} });
   planEditing = false;
   S.day = gameDay(); S.sel = S.day; S.month = S.day.slice(0, 7); S.calMonth = S.month;
   render();
@@ -39,7 +39,10 @@ function openGroup(gid, quiet){
   S.unsubs.push(g.collection("members").onSnapshot(snap => {
     if (S.gid !== gid) return;
     const m = {};
-    snap.docs.forEach(doc => { const d = doc.data(); if (d && str(d.name,16)) m[doc.id] = { name:str(d.name,16), joinedAt:num(d.joinedAt)||0, color:clamp(d.color, 0, 15, null), hasPin:d.hasPin === true, weekly:cleanWeekly(d.weekly), char:d.char && typeof d.char === "object" ? cleanChar(d.char) : null, shape:Object.hasOwn(SHAPES, d.shape || "") ? d.shape : "circle" }; });
+    snap.docs.forEach(doc => { const d = doc.data();
+      // my own join, not confirmed yet: reading the answers now would be refused, so wait (joinForm shows the group once it's saved)
+      if (doc.id === S.uid && !S.me && doc.metadata.hasPendingWrites) return;
+      if (d && str(d.name,16)) m[doc.id] = { name:str(d.name,16), joinedAt:num(d.joinedAt)||0, color:clamp(d.color, 0, 15, null), hasPin:d.hasPin === true, weekly:cleanWeekly(d.weekly), char:d.char && typeof d.char === "object" ? cleanChar(d.char) : null, shape:Object.hasOwn(SHAPES, d.shape || "") ? d.shape : "circle" }; });
     S.members = m;
     if (!snap.metadata.fromCache || m[S.uid] || (S.linkMid && m[S.linkMid])) S.membersLoaded = true; else settle("membersLoaded");
     render();
@@ -72,6 +75,11 @@ function stopDaySubs(){
 }
 // these reads need membership; losing it (removed by the creator) just stops them
 function daySubError(e){
+  // this browser entered as someone whose passcode was set or changed since: ask for it again
+  if (e && e.code === "invalid_argument" && S.me && S.me !== S.uid && S.members[S.me] && S.members[S.me].hasPin && S.linkStale !== S.me){
+    S.linkStale = S.me; claimSel = S.me;
+    toast("合言葉が変わりました。自分の名前を選んで、合言葉を入れてください", true);
+  }
   if (e && e.code === "invalid_argument"){ S.deniedFor = S.me; stopDaySubs(); S.answers = {}; S.plans = {}; S.overrides = {}; render(); return; }
   onSubError(e);
 }
@@ -128,11 +136,14 @@ function noteChanges(gid){
 // groups this browser has created (kept with the group list; the rules cap it)
 const MAX_OWNED = 3;
 const userDoc = () => ({ groups:S.myGroups.slice(0, 30), owned:S.owned.slice(0, MAX_OWNED) });
+let userLoaded = false;   // until my list has been read, don't write it: that would drop what's on the server
+const saveUser = () => { if (S.uid && userLoaded && S.canWrite !== false) writeDoc(S.db.doc(`users/${S.uid}`), userDoc()); };
 async function loadMyGroups(){
   S.myGroups = ls.get("groups", []);
   if (!S.uid || !S.db) return;
   try {
     const snap = await S.db.doc(`users/${S.uid}`).get();
+    userLoaded = true;
     const remote = snap.exists && Array.isArray(snap.data().groups) ? snap.data().groups : [];
     S.owned = snap.exists && Array.isArray(snap.data().owned) ? snap.data().owned.filter(x => typeof x === "string").slice(0, MAX_OWNED) : [];
     const merged = [...S.myGroups];
@@ -146,13 +157,13 @@ function bumpGroup(id){
   if (i <= 0) return;                       // not listed yet, or already first
   S.myGroups = [S.myGroups[i], ...S.myGroups.slice(0, i), ...S.myGroups.slice(i + 1)];
   ls.set("groups", S.myGroups);
-  if (S.uid && S.canWrite !== false) writeDoc(S.db.doc(`users/${S.uid}`), userDoc());
+  saveUser();
 }
 function forgetGroup(id){
   if (!S.myGroups.some(g => g.id === id)) return;
   S.myGroups = S.myGroups.filter(g => g.id !== id);
   ls.set("groups", S.myGroups);
-  if (S.uid && S.canWrite !== false) writeDoc(S.db.doc(`users/${S.uid}`), userDoc());
+  saveUser();
 }
 // note that I opened this group; only the creator can read these. Quietly skipped if it can't be saved.
 const SEEN_EVERY = 30 * 60e3;
@@ -178,7 +189,7 @@ function rememberGroup(id, name){
   if (i >= 0 && S.myGroups[i].name === name) return;
   if (i >= 0) S.myGroups[i] = {id, name}; else S.myGroups.unshift({id, name});
   ls.set("groups", S.myGroups);
-  if (S.uid && S.canWrite !== false) writeDoc(S.db.doc(`users/${S.uid}`), userDoc());
+  saveUser();
 }
 
 // ---------- rules ----------
@@ -402,14 +413,15 @@ function stepper(get, set, min, max, unit){
   return h("div", { class:"stepper" }, minus, out, h("span", { text:unit }), plus);
 }
 function rulePicker(root, memberCount, onChange, withFrames){
-  let st = cleanRule({});
+  let st = cleanRule({}), saved = null;
   const changed = () => { if (onChange) onChange(); };
   // with members known, every number stays within them (the create form has none yet, so it's left alone)
   const fit = () => {
-    const n = memberCount(); if (n < 1) return;
-    st.quorum = Math.min(Math.max(st.quorum, 1), n);
-    st.minOpen = Math.min(Math.max(st.minOpen, 1), n);
-    st.minus = Math.min(Math.max(st.minus, 0), n - 1);
+    // the saved rule is left as it is (4 people while only 1 has joined yet is fine); only a newly picked one is fitted
+    const n = memberCount(); if (n < 1 || (saved && st.rule === saved)) return;
+    if (st.rule === "count") st.quorum = Math.min(Math.max(st.quorum, 1), n);
+    if (st.rule === "open") st.minOpen = Math.min(Math.max(st.minOpen, 1), n);
+    if (st.rule === "minus") st.minus = Math.min(Math.max(st.minus, 0), n - 1);
   };
   const draw = () => {
     fit();
@@ -447,6 +459,7 @@ function rulePicker(root, memberCount, onChange, withFrames){
       st = cleanRule(v);
       // an old "何人中何人" group opens as the matching "◯人少なくても開催"
       if (st.rule === "ratio"){ const n = memberCount(); st.minus = Math.max(0, n - Math.max(1, RATIOS[st.ratio].need(n))); st.rule = "minus"; }
+      saved = st.rule;
       draw();
     } };
 }

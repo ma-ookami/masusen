@@ -174,9 +174,9 @@ MASCOT_SLOTS.map(id => $(id)).forEach(el => {
 });
 (function idle(last){
   setTimeout(() => {
-    const pick = mascots().filter(el => el !== last);
+    const all = mascots(), others = all.filter(el => el !== last), pick = others.length ? others : all;
     const el = pick[Math.floor(Math.random() * pick.length)];
-    if (!document.hidden && el.offsetParent){
+    if (el && !document.hidden && el.offsetParent){
       const napping = mascots().some(m => m._nap);
       if (!napping && !el.classList.contains("sleep") && Math.random() < napChance()) mascotNap(el);
       else mascotDo(el, mascotIdleMove(el));

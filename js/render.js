@@ -37,7 +37,7 @@ function render(){
   }
   $("grpName").textContent = S.anon ? "グループ" : S.group.name;
   if (!S.membersLoaded || !S.linkLoaded) return show("sLoading");
-  S.me = S.members[S.uid] ? S.uid : (S.linkMid && S.members[S.linkMid] ? S.linkMid : null);
+  S.me = S.members[S.uid] ? S.uid : (S.linkMid && S.members[S.linkMid] && S.linkStale !== S.linkMid ? S.linkMid : null);
   if (!S.me){ if (ansUnsub) stopDaySubs(); inGroup(false); renderJoin(); return show("sJoin"); }
   if (!ansUnsub && S.deniedFor !== S.me) subscribeAnswers();
   inGroup(true);
@@ -408,7 +408,8 @@ async function renderCal(){
   const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(), days = new Date(Date.UTC(y, m, 0)).getUTCDate();
   for (let d = 1; d <= days; d++){
     const key = `${ym}-${String(d).padStart(2, "0")}`;
-    for (const id in S.members) if (!answered.has(key + "_" + id) && counts(weeklyOf(id, key))) addMasu(key, id);
+    // the weekly answer counts only from the day the member joined
+    for (const id in S.members) if (key >= gameDay(S.members[id].joinedAt) && !answered.has(key + "_" + id) && counts(weeklyOf(id, key))) addMasu(key, id);
   }
   const cells = DOW.map((d, i) => h("div", { class:"dow" + (i === 0 ? " sun" : i === 6 ? " sat" : ""), text:d }));
   for (let i = 0; i < first; i++) cells.push(h("div", { class:"d pad" }));

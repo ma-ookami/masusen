@@ -79,7 +79,7 @@ $("createForm").addEventListener("submit", async e => {
     await withRetry(() => S.db.setMany([
       ["groups/" + gid, { name, ...cPicker.get(), createdBy:S.uid, createdAt:now }],
       [`groups/${gid}/members/${S.uid}`, { name:me, joinedAt:now, hasPin:true }],
-      [`groups/${gid}/pins/${S.uid}`, { hash }],
+      [`groups/${gid}/pins/${S.uid}`, { hash, at:S.db.stamp() }],
       [`users/${S.uid}`, { groups:[{ id:gid, name }, ...S.myGroups].slice(0, 30), owned:[...S.owned, gid] }],
     ]));
     S.owned = [...S.owned, gid];
@@ -133,27 +133,43 @@ async function pinHash(gid, mid, pin){
   const buf = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
 }
+// The passcode, the 🔒 mark and the try counter change together, so they can't disagree.
+// Setting one signs out every other browser that entered as me; this one enters again with the new passcode.
 async function setPin(pin){
-  const mid = S.me || S.uid;
-  if (pin == null){
-    await withRetry(() => S.db.doc(`groups/${S.gid}/pins/${mid}`).delete());
-    await saveMember({ hasPin:false });
-  } else {
-    const hash = await pinHash(S.gid, mid, pin);
-    await withRetry(() => S.db.doc(`groups/${S.gid}/pins/${mid}`).set({ hash }));
-    await saveMember({ hasPin:true });
+  const gid = S.gid, mid = S.me || S.uid, base = `groups/${gid}/`;
+  const hash = pin == null ? null : await pinHash(gid, mid, pin);
+  const next = { ...S.members[mid], hasPin:pin != null };
+  await withRetry(() => S.db.setMany([
+    [`${base}pins/${mid}`, hash && { hash, at:S.db.stamp() }],
+    [`${base}members/${mid}`, memberBody(next)],
+    [`${base}tries/${mid}`, null],
+  ]));
+  S.members = { ...S.members, [mid]: next };
+  if (hash && mid !== S.uid) await enterPin(gid, mid, pin);
+}
+// Enter as <mid> with a passcode: first the try is saved (the rules count them: 10, then a day's wait), then the link.
+// Returns "" when it worked, or what to tell the person.
+async function enterPin(gid, mid, pin){
+  const tries = `groups/${gid}/tries/${mid}`, refused = e => e && e.code === "invalid_argument";
+  try { await S.db.addTry(tries, { pin, by:S.uid }); }
+  catch (err){
+    if (!refused(err)) throw err;
+    // used up: starts over once a day has passed since the last try
+    try { await S.db.doc(tries).set({ pin, by:S.uid, n:1, at:S.db.stamp() }); }
+    catch (e2){ if (refused(e2)) return "合言葉をまちがえた回数が多いため、いまは入れません。1日たってから試してください"; throw e2; }
   }
+  try { await withRetry(() => S.db.doc(`groups/${gid}/links/${S.uid}`).set({ mid, at:Date.now(), verified:true, vt:S.db.stamp() })); }
+  catch (err){ if (refused(err)) return "合言葉が違います"; throw err; }
+  return "";
 }
 $("creatorVerifyForm").addEventListener("submit", async e => {
   e.preventDefault();
   const pin = $("creatorPin").value.trim(), mid = S.linkMid;
   if (!/^[0-9]{4}$/.test(pin)) return toast("合言葉(数字4桁)を入れてください", true);
   if (!mid) return;
-  const ref = S.db.doc(`groups/${S.gid}/links/${S.uid}`), at = Date.now();
   try {
-    try { await withRetry(() => ref.set({ mid, at, pin, verified:true })); }
-    catch (err){ if (err && err.code === "invalid_argument"){ toast("合言葉が違います", true); return; } throw err; }
-    await withRetry(() => ref.set({ mid, at, verified:true }));
+    const ng = await enterPin(S.gid, mid, pin);
+    if (ng) return toast(ng, true);
     S.linkVerified = true; $("creatorPin").value = "";
     render(); toast("確認できました。「管理」タブから操作できます");
   } catch (err){ onWriteError(err); }
@@ -174,17 +190,13 @@ $("claimBtn").addEventListener("click", async () => {
   const needPin = S.members[mid].hasPin, pin = $("claimPin").value.trim();
   if (needPin && !/^[0-9]{4}$/.test(pin)) return toast("合言葉(数字4桁)を入れてください", true);
   const b = $("claimBtn"); b.disabled = true;
-  const ref = S.db.doc(`groups/${S.gid}/links/${S.uid}`), at = Date.now();
   try {
-    try { await withRetry(() => ref.set(needPin ? { mid, at, pin, verified:true } : { mid, at })); }
-    catch (err){
-      if (needPin && err && err.code === "invalid_argument"){ toast("合言葉が違います", true); return; }
-      throw err;
-    }
-    // don't leave the passcode sitting in the link
-    if (needPin) await withRetry(() => ref.set({ mid, at, verified:true }));
+    if (needPin){
+      const ng = await enterPin(S.gid, mid, pin);
+      if (ng) return toast(ng, true);
+    } else await withRetry(() => S.db.doc(`groups/${S.gid}/links/${S.uid}`).set({ mid, at:Date.now() }));
     $("claimPin").value = "";
-    S.linkMid = mid; claimSel = null;
+    S.linkMid = mid; S.linkVerified = needPin; S.linkStale = null; S.deniedFor = null; claimSel = null;
     ls.set("name", S.members[mid].name);
     render();
     toast(`${S.members[mid].name}として入りました`);
@@ -317,7 +329,7 @@ async function leaveGroup(gid, mid){
   stopSubs();
   // my link proves who I am on a re-entered browser, so it goes last, together with my record
   await S.db.deleteMany(answers);
-  await S.db.deleteMany([`groups/${gid}/seen/${mid}`, `groups/${gid}/frames/${mid}`, `groups/${gid}/pins/${mid}`, `groups/${gid}/members/${mid}`, `groups/${gid}/links/${S.uid}`]);
+  await S.db.deleteMany([`groups/${gid}/seen/${mid}`, `groups/${gid}/frames/${mid}`, `groups/${gid}/pins/${mid}`, `groups/${gid}/tries/${mid}`, `groups/${gid}/members/${mid}`, `groups/${gid}/links/${S.uid}`]);
 }
 // two taps: the first arms the button, the second (within 5 s) deletes
 let delArmed = null;
@@ -380,7 +392,7 @@ async function removeMember(mid){
     ans.docs.forEach(d => paths.push(`groups/${gid}/answers/${d.id}`));
     const links = await withRetry(() => S.db.collection(`groups/${gid}/links`).where("mid", "==", mid).get());
     links.docs.forEach(d => paths.push(`groups/${gid}/links/${d.id}`));
-    paths.push(`groups/${gid}/seen/${mid}`, `groups/${gid}/frames/${mid}`, `groups/${gid}/pins/${mid}`, `groups/${gid}/members/${mid}`);
+    paths.push(`groups/${gid}/seen/${mid}`, `groups/${gid}/frames/${mid}`, `groups/${gid}/pins/${mid}`, `groups/${gid}/tries/${mid}`, `groups/${gid}/members/${mid}`);
     await S.db.deleteMany(paths);
     toast(`${name}をグループから外しました`);
   } catch (err){ onWriteError(err); }
@@ -393,7 +405,7 @@ async function deleteGroup(gid){
     const snap = await withRetry(() => S.db.collection(`groups/${gid}/${sub}`).get());
     snap.docs.forEach(d => paths.push(`groups/${gid}/${sub}/${d.id}`));
     // passcodes can't be listed; remove one per member (members come last, so this runs before them)
-    if (sub === "links") Object.keys(S.members).forEach(mid => paths.push(`groups/${gid}/pins/${mid}`));
+    if (sub === "links") Object.keys(S.members).forEach(mid => paths.push(`groups/${gid}/pins/${mid}`, `groups/${gid}/tries/${mid}`));
   }
   // my link and the creator's passcode prove I'm the creator on another device; the rules check them
   // before each write, so they go in the final batch together with the group itself
@@ -485,23 +497,21 @@ $("ovPlus").addEventListener("click", () => setOv(ovN + 1));
 $("ovSave").addEventListener("click", async () => {
   const day = S.sel;
   S.overrides = { ...S.overrides, [day]: { need:ovN } }; closeSheets(); render();
-  await writeDoc(S.db.doc(`groups/${S.gid}/overrides/${day}`), { need:ovN, day, by:S.me, at:Date.now() });
-  toast(`${relLabel(day)}は${ovN}人でやることにしました`);
+  const need = ovN;
+  if (await writeDoc(S.db.doc(`groups/${S.gid}/overrides/${day}`), { need, day, by:S.me, at:Date.now() })) toast(`${relLabel(day)}は${need}人でやることにしました`);
 });
 // rest day on / off. Nobody's id is stored with it.
 $("ovRest").addEventListener("click", async () => {
   const day = S.sel, r = needFor(day), weekly = weeklyRestOn(day), ref = S.db.doc(`groups/${S.gid}/overrides/${day}`);
   const o = { ...S.overrides };
-  if (r.rest && !weekly){ delete o[day]; S.overrides = o; closeSheets(); render(); await writeDoc(ref, null); toast(`${relLabel(day)}のお休みをやめました`); return; }
+  if (r.rest && !weekly){ delete o[day]; S.overrides = o; closeSheets(); render(); if (await writeDoc(ref, null)) toast(`${relLabel(day)}のお休みをやめました`); return; }
   const rest = !r.rest;   // weekly rest day -> play (rest:false); normal day -> rest
   o[day] = { rest }; S.overrides = o; closeSheets(); render();
-  await writeDoc(ref, { rest, day, at:Date.now() });
-  toast(rest ? `${relLabel(day)}はお休みにしました` : `${relLabel(day)}はやることにしました`);
+  if (await writeDoc(ref, { rest, day, at:Date.now() })) toast(rest ? `${relLabel(day)}はお休みにしました` : `${relLabel(day)}はやることにしました`);
 });
 $("ovReset").addEventListener("click", async () => {
   const day = S.sel, o = { ...S.overrides }; delete o[day]; S.overrides = o; closeSheets(); render();
-  await writeDoc(S.db.doc(`groups/${S.gid}/overrides/${day}`), null);
-  toast("いつものルールにもどしました");
+  if (await writeDoc(S.db.doc(`groups/${S.gid}/overrides/${day}`), null)) toast("いつものルールにもどしました");
 });
 
 $("calPrev").addEventListener("click", () => { S.calMonth = shiftMonth(S.calMonth, -1); renderCal(); });
