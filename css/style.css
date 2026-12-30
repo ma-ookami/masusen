@@ -609,6 +609,7 @@ body.is-fest .fest{display:block;animation:pop .5s cubic-bezier(.3,1.6,.5,1)}
 .spin{width:36px;height:36px;border-radius:50%;border:4px solid var(--line);border-top-color:var(--masu);animation:sp 1s linear infinite;margin:40px auto 12px}
 @keyframes sp{to{transform:rotate(360deg)}}
 
+.legal{margin:0;text-align:center;justify-content:center;font-size:13px} .legal a{color:var(--muted)}
 /* small phones */
 @media (max-width:379px){ .top{gap:6px} .logo{font-size:23px} .grp{gap:5px} .grp-btn{padding:6px 10px;font-size:14px} .icon-btn{width:36px;height:36px;font-size:17px} .wd .w{padding:0 4px;white-space:nowrap} }
 @media (max-width:359px){

@@ -27,6 +27,7 @@
 | `firebase-config.js` | Firebase の設定(手順4で貼り付ける)と App Check のキー |
 | `firestore.rules` | データを守るルール(手順3で貼り付ける) |
 | `manifest.webmanifest` | ホーム画面に追加したときのアプリ名・色の設定 |
+| `privacy.html` | プライバシーポリシー。保存する情報や見える範囲を変えたら、ここも直す |
 | `ogp.png` | LINE や Discord にリンクを貼ったときの画像 |
 | `icon-192.png` / `icon-512.png` / `apple-touch-icon.png` | ホーム画面のアイコン |
 | `README.md` | この手順書 |
